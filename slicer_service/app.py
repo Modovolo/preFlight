@@ -254,7 +254,7 @@ def generate_preflight_config(params: dict[str, Any], profile: dict[str, Any]) -
 
     add_filament_settings(config, params, extruder_count)
     add_gcode_macros(config, profile)
-    if "print_extruder" in params:
+    if extruders.uses_extruder_settings(params):
         config.update(extruders.region_settings(params, clamped_int(extruder_count, 1, 64, 1)))
 
     gcode_flavor = map_gcode_flavor(profile.get("gcodeFlavor") or profile.get("gcode_flavor"))
@@ -466,7 +466,7 @@ async def health(_request: web.Request) -> web.Response:
         "status": "healthy" if binary_ready else "unavailable",
         "engine": "preflight",
         "version": os.environ.get("PREFLIGHT_VERSION", "source"),
-        "features": ["planar", "extruder_selection", "gcode_macros"],
+        "features": ["planar", "extruder_selection", "support_extruder", "gcode_macros"],
         "source": "https://github.com/oozebot/preFlight/tree/v1.4.1",
         "binary": str(PREFLIGHT_BIN),
     }

@@ -2,7 +2,9 @@
 
 `print_extruder` picks the extruder that prints every layer. `extruder_layer_ranges`
 optionally prints inclusive, 1-based layer ranges with other extruders; layers outside
-every range return to `print_extruder`.
+every range return to `print_extruder`. `support_extruder` prints all support material,
+including its interface layers, with one extruder (for example a soluble or breakaway
+material in the second nozzle); without it supports follow the active extruder.
 
 preFlight reads per-layer tool changes only from a 3MF project (its "MultiAsSingle"
 custom G-code mode), so when ranges are present the meshes are packed into one 3MF
@@ -21,6 +23,7 @@ from xml.sax.saxutils import quoteattr
 MAX_RANGES = 32
 MAX_LAYER = 100_000
 REGION_EXTRUDER_KEYS = ("perimeter_extruder", "infill_extruder", "solid_infill_extruder")
+SUPPORT_EXTRUDER_KEYS = ("support_material_extruder", "support_material_interface_extruder")
 CUSTOM_GCODE_FILE = "Metadata/preFlight_custom_gcode_per_print_z.xml"
 TOOL_CHANGE = 2  # CustomGCode::Type::ToolChange
 
@@ -57,11 +60,24 @@ def layer_ranges(params: dict[str, Any], extruder_count: int) -> list[dict[str, 
     return result
 
 
+def support_extruder(params: dict[str, Any], extruder_count: int) -> int | None:
+    if "support_extruder" not in params:
+        return None
+    return _whole(params["support_extruder"], 1, extruder_count, "Support extruder")
+
+
+def uses_extruder_settings(params: dict[str, Any]) -> bool:
+    return "print_extruder" in params or "support_extruder" in params
+
+
 def region_settings(params: dict[str, Any], extruder_count: int) -> dict[str, str]:
-    """Config keys that make every region print with the chosen extruder. Support keeps
-    preFlight's default of the active extruder, so it follows layer-range tool changes."""
+    """Config keys that make every region print with the chosen extruder. Support, raft and
+    interface use `support_extruder` when given; otherwise 0, preFlight's "active extruder",
+    so they follow the model's extruder and layer-range tool changes (preFlight's own
+    default of extruder 1 would put them on the first nozzle)."""
     tool = print_extruder(params, extruder_count)
-    return {key: str(tool) for key in REGION_EXTRUDER_KEYS}
+    support = support_extruder(params, extruder_count) or 0
+    return {**{key: str(tool) for key in REGION_EXTRUDER_KEYS}, **{key: str(support) for key in SUPPORT_EXTRUDER_KEYS}}
 
 
 def tool_changes(params: dict[str, Any], extruder_count: int) -> list[tuple[float, int]]:

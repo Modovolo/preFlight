@@ -20,12 +20,27 @@ LAYERS = {"first_layer_height": 0.3, "layer_height": 0.2}
 def test_print_extruder_sets_every_region_and_leaves_support_on_the_active_tool():
     config = parse(generate_preflight_config({"print_extruder": 2}, PROFILE))
     assert (config["perimeter_extruder"], config["infill_extruder"], config["solid_infill_extruder"]) == ("2", "2", "2")
-    assert "support_material_extruder" not in config
+    # 0 is preFlight's "active extruder"; its default of 1 would print supports with the first nozzle.
+    assert (config["support_material_extruder"], config["support_material_interface_extruder"]) == ("0", "0")
+
+
+def test_support_extruder_prints_all_support_and_interface_with_that_nozzle():
+    config = parse(generate_preflight_config({"print_extruder": 1, "support_extruder": 2, "enable_support": True}, PROFILE))
+    assert (config["support_material_extruder"], config["support_material_interface_extruder"]) == ("2", "2")
+    assert config["perimeter_extruder"] == "1"
+    config = parse(generate_preflight_config({"support_extruder": 3}, PROFILE))
+    assert (config["perimeter_extruder"], config["support_material_extruder"]) == ("1", "3"), "the model defaults to extruder 1"
+
+
+@pytest.mark.parametrize("value", [0, 4, 1.5, True, "2", None])
+def test_invalid_support_extruders_are_rejected(value):
+    with pytest.raises(ValueError, match="Support extruder"):
+        generate_preflight_config({"support_extruder": value}, PROFILE)
 
 
 def test_older_clients_without_an_extruder_keep_preflight_defaults():
     config = parse(generate_preflight_config({}, PROFILE))
-    assert not set(extruders.REGION_EXTRUDER_KEYS) & set(config)
+    assert not set(extruders.REGION_EXTRUDER_KEYS + extruders.SUPPORT_EXTRUDER_KEYS) & set(config)
 
 
 @pytest.mark.parametrize("value", [0, 4, 1.5, True, "2", None])
