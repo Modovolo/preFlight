@@ -466,7 +466,7 @@ async def health(_request: web.Request) -> web.Response:
         "status": "healthy" if binary_ready else "unavailable",
         "engine": "preflight",
         "version": os.environ.get("PREFLIGHT_VERSION", "source"),
-        "features": ["planar", "extruder_selection", "support_extruder", "gcode_macros"],
+        "features": ["planar", "extruder_selection", "support_extruder", "feature_extruders", "gcode_macros"],
         "source": "https://github.com/oozebot/preFlight/tree/v1.4.1",
         "binary": str(PREFLIGHT_BIN),
     }
@@ -539,10 +539,6 @@ async def _create_slice(request: web.Request) -> web.Response:
         output_path = job_dir / "output.gcode"
         try:
             config_text = generate_preflight_config(params, profile)
-            # Per-layer extruders reach preFlight only through a 3MF project.
-            changes = extruders.tool_changes(params, clamped_int(profile.get("extruderCount"), 1, 64, 1))
-            if changes:
-                mesh_paths = [extruders.write_project(mesh_paths, changes, job_dir / "plate.3mf")]
         except ValueError as error:
             shutil.rmtree(job_dir, ignore_errors=True)
             return web.json_response({"error": str(error)}, status=422)
