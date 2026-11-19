@@ -153,39 +153,54 @@ def clamped_int(value: Any, low: int, high: int, default: int) -> int:
         return default
 
 
+def extruder_filaments(params: dict[str, Any], count: int) -> list[dict[str, Any]]:
+    """One filament entry per extruder: `extruder_filaments[i]` where given, falling back to the
+    request's single filament settings, which older clients send for every extruder."""
+    entries = params.get("extruder_filaments") or []
+    if not isinstance(entries, list) or len(entries) > 64 or not all(isinstance(entry, dict) for entry in entries):
+        raise ValueError("Extruder filaments must be a list of settings, one per extruder")
+    return [{**params, **(entries[index] if index < len(entries) else {})} for index in range(count)]
+
+
 def add_filament_settings(config: dict[str, str], params: dict[str, Any], extruder_count: Any) -> None:
-    """Cooling, retraction and filament type, applied only when the client sends them
-    so older clients keep preFlight's defaults. All are per-extruder lists."""
+    """Temperature, cooling, retraction and filament type for each extruder. Each is applied
+    only when the client sends it, so older clients keep preFlight's defaults."""
     count = clamped_int(extruder_count, 1, 64, 1)
+    filaments = extruder_filaments(params, count)
+    sent = lambda *keys: any(key in filament for filament in filaments for key in keys)
 
-    def repeat(value: Any) -> str:
-        return repeated_number(value, count, 0)
+    def each(read) -> str:
+        return ",".join(read(filament) for filament in filaments)
 
-    def repeat_text(value: str) -> str:
-        return ",".join([value] * count)
+    if params.get("extruder_filaments") and sent("nozzle_temp"):
+        temperatures = each(lambda f: number(f.get("nozzle_temp"), 200))
+        config["temperature"] = temperatures
+        config["first_layer_temperature"] = temperatures
 
-    filament_type = str(params.get("filament_type") or "").upper()
-    if filament_type in FILAMENT_TYPES:
-        config["filament_type"] = ";".join([filament_type] * count)
+    types = [str(filament.get("filament_type") or "").upper() for filament in filaments]
+    if any(kind in FILAMENT_TYPES for kind in types):
+        config["filament_type"] = ";".join(kind if kind in FILAMENT_TYPES else "PLA" for kind in types)
 
-    if any(key in params for key in ("min_fan_speed", "max_fan_speed", "bridge_fan_speed", "disable_fan_first_layers")):
-        min_fan = clamped_int(params.get("min_fan_speed"), 0, 100, 35)
-        max_fan = max(min_fan, clamped_int(params.get("max_fan_speed"), 0, 100, 100))
-        config["cooling"] = repeat_text("1")
-        config["fan_always_on"] = repeat_text("1" if min_fan > 0 else "0")
-        config["min_fan_speed"] = repeat(min_fan)
-        config["max_fan_speed"] = repeat(max_fan)
-        config["bridge_fan_speed"] = repeat(clamped_int(params.get("bridge_fan_speed"), 0, 100, 100))
-        config["disable_fan_first_layers"] = repeat(clamped_int(params.get("disable_fan_first_layers"), 0, 100, 1))
+    if sent("min_fan_speed", "max_fan_speed", "bridge_fan_speed", "disable_fan_first_layers"):
+        fans = []
+        for filament in filaments:
+            low = clamped_int(filament.get("min_fan_speed"), 0, 100, 35)
+            fans.append((low, max(low, clamped_int(filament.get("max_fan_speed"), 0, 100, 100))))
+        config["cooling"] = ",".join("1" for _ in filaments)
+        config["fan_always_on"] = ",".join("1" if low > 0 else "0" for low, _ in fans)
+        config["min_fan_speed"] = ",".join(str(low) for low, _ in fans)
+        config["max_fan_speed"] = ",".join(str(high) for _, high in fans)
+        config["bridge_fan_speed"] = each(lambda f: str(clamped_int(f.get("bridge_fan_speed"), 0, 100, 100)))
+        config["disable_fan_first_layers"] = each(lambda f: str(clamped_int(f.get("disable_fan_first_layers"), 0, 100, 1)))
 
-    if "retract_length" in params:
-        config["retract_length"] = repeat(max(0.0, float(number(params.get("retract_length"), 0.8))))
-    if "retract_speed" in params:
-        speed = max(1.0, float(number(params.get("retract_speed"), 35)))
-        config["retract_speed"] = repeat(speed)
-        config["deretract_speed"] = repeat(speed)
-    if "retract_lift" in params:
-        config["retract_lift"] = repeat(max(0.0, float(number(params.get("retract_lift"), 0))))
+    if sent("retract_length"):
+        config["retract_length"] = each(lambda f: number(max(0.0, float(number(f.get("retract_length"), 0.8)))))
+    if sent("retract_speed"):
+        speeds = each(lambda f: number(max(1.0, float(number(f.get("retract_speed"), 35)))))
+        config["retract_speed"] = speeds
+        config["deretract_speed"] = speeds
+    if sent("retract_lift"):
+        config["retract_lift"] = each(lambda f: number(max(0.0, float(number(f.get("retract_lift"), 0)))))
 
 
 MAX_GCODE_MACRO = 20000
@@ -466,7 +481,7 @@ async def health(_request: web.Request) -> web.Response:
         "status": "healthy" if binary_ready else "unavailable",
         "engine": "preflight",
         "version": os.environ.get("PREFLIGHT_VERSION", "source"),
-        "features": ["planar", "extruder_selection", "support_extruder", "feature_extruders", "gcode_macros"],
+        "features": ["planar", "extruder_selection", "support_extruder", "feature_extruders", "extruder_filaments", "gcode_macros"],
         "source": "https://github.com/oozebot/preFlight/tree/v1.4.1",
         "binary": str(PREFLIGHT_BIN),
     }
