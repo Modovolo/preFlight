@@ -206,7 +206,7 @@ def add_filament_settings(config: dict[str, str], params: dict[str, Any], extrud
         config["disable_fan_first_layers"] = each(lambda f: str(clamped_int(f.get("disable_fan_first_layers"), 0, 100, 1)))
 
     if sent("retract_length"):
-        config["retract_length"] = each(lambda f: number(max(0.0, float(number(f.get("retract_length"), 0.8)))))
+        config["retract_length"] = each(lambda f: number(max(0.0, float(number(f.get("retract_length"), 0)))))
     if sent("retract_speed"):
         speeds = each(lambda f: number(max(1.0, float(number(f.get("retract_speed"), 35)))))
         config["retract_speed"] = speeds
