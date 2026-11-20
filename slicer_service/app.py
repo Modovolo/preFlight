@@ -82,6 +82,18 @@ def percent(value: Any) -> str:
         return "0%"
 
 
+SUPPORT_STYLES = ("grid", "snug", "organic")
+
+
+def support_style(value: Any) -> str:
+    """preFlight's support_material_style; organic is tree supports."""
+    if value is None:
+        return "grid"
+    if value not in SUPPORT_STYLES:
+        raise ValueError("Support style must be grid, snug or organic")
+    return value
+
+
 def number(value: Any, default: float = 0) -> str:
     try:
         numeric = float(value)
@@ -259,6 +271,7 @@ def generate_preflight_config(params: dict[str, Any], profile: dict[str, Any]) -
         "support_material": as_bool(params.get("enable_support")),
         "support_material_threshold": number(params.get("support_angle"), 45),
         "support_material_pattern": str(params.get("support_pattern") or "rectilinear"),
+        "support_material_style": support_style(params.get("support_style")),
         "dont_support_bridges": "1",
     }
 
@@ -481,7 +494,7 @@ async def health(_request: web.Request) -> web.Response:
         "status": "healthy" if binary_ready else "unavailable",
         "engine": "preflight",
         "version": os.environ.get("PREFLIGHT_VERSION", "source"),
-        "features": ["planar", "extruder_selection", "support_extruder", "feature_extruders", "extruder_filaments", "gcode_macros"],
+        "features": ["planar", "extruder_selection", "support_extruder", "feature_extruders", "extruder_filaments", "gcode_macros", "support_style"],
         "source": "https://github.com/oozebot/preFlight/tree/v1.4.1",
         "binary": str(PREFLIGHT_BIN),
     }

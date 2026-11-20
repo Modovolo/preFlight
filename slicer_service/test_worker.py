@@ -70,7 +70,7 @@ async def test_feature_extruders_slice_the_meshes_directly_and_layer_ranges_are_
         return data
     async with TestClient(TestServer(app.create_app())) as client:
         headers = {"X-Service-Token": "fixture-token"}
-        assert {"extruder_selection", "support_extruder", "feature_extruders", "gcode_macros"} <= set((await (await client.get("/health")).json())["features"])
+        assert {"extruder_selection", "support_extruder", "feature_extruders", "gcode_macros", "support_style"} <= set((await (await client.get("/health")).json())["features"])
         for bad in ({"support_extruder": 3}, {"extruder_layer_ranges": [{"from_layer": 1, "to_layer": 2, "extruder": 2}]}):
             response = await client.post("/api/slicer/slice", data=request(bad), headers=headers)
             assert response.status == 422 and "extruder" in (await response.json())["error"]

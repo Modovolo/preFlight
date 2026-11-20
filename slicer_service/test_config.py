@@ -84,3 +84,14 @@ def test_blank_macros_keep_preflight_defaults_and_bad_ones_are_rejected():
         except ValueError:
             continue
         raise AssertionError(f"accepted {bad}")
+
+
+def test_support_style_selects_grid_snug_or_tree_supports():
+    import pytest
+    assert parse(generate_preflight_config({}, PROFILE))["support_material_style"] == "grid"
+    config = parse(generate_preflight_config({"enable_support": True, "support_style": "organic"}, PROFILE))
+    assert (config["support_material"], config["support_material_style"]) == ("1", "organic"), "organic is tree supports"
+    assert parse(generate_preflight_config({"support_style": "snug"}, PROFILE))["support_material_style"] == "snug"
+    for bad in ("tree", "", 1):
+        with pytest.raises(ValueError, match="Support style"):
+            generate_preflight_config({"support_style": bad}, PROFILE)
