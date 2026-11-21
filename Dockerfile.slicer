@@ -23,10 +23,15 @@ COPY --from=release /opt/preflight /opt/preflight
 COPY LICENSE /opt/preflight/LICENSE
 COPY slicer_service/ /app/
 COPY tools/smoke_slice.py /app/smoke_slice.py
+COPY tools/check_settings_catalog.py /app/check_settings_catalog.py
+COPY tools/smoke_engine_config.py /app/smoke_engine_config.py
 RUN useradd -m -u 10001 preflight && mkdir /work && chown preflight:preflight /work
 USER preflight
 WORKDIR /app
-RUN python3 /app/smoke_slice.py
+# The settings catalog must describe this binary's options exactly; regenerate it with
+# tools/build_settings_catalog.py when the preFlight version changes.
+RUN /opt/preflight/squashfs-root/AppRun --dump-config-defs | python3 /app/check_settings_catalog.py /app/settings_catalog.json
+RUN python3 /app/smoke_slice.py && python3 /app/smoke_engine_config.py
 ARG SOURCE_REV=local
 LABEL org.opencontainers.image.source="https://github.com/Modovolo/preFlight" \
     org.opencontainers.image.revision=${SOURCE_REV}

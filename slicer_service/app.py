@@ -18,6 +18,7 @@ from typing import Any
 
 from aiohttp import WSMsgType, web
 
+import engine_config
 import extruders
 
 
@@ -82,15 +83,15 @@ def percent(value: Any) -> str:
         return "0%"
 
 
-SUPPORT_STYLES = ("grid", "snug", "organic")
+SUPPORT_STYLES = ("grid", "snug", "organic", "baobab")
 
 
 def support_style(value: Any) -> str:
-    """preFlight's support_material_style; organic is tree supports."""
+    """preFlight's support_material_style; organic and baobab are tree supports."""
     if value is None:
         return "grid"
     if value not in SUPPORT_STYLES:
-        raise ValueError("Support style must be grid, snug or organic")
+        raise ValueError("Support style must be grid, snug, organic or baobab")
     return value
 
 
@@ -288,6 +289,10 @@ def generate_preflight_config(params: dict[str, Any], profile: dict[str, Any]) -
     gcode_flavor = map_gcode_flavor(profile.get("gcodeFlavor") or profile.get("gcode_flavor"))
     if gcode_flavor:
         config["gcode_flavor"] = gcode_flavor
+
+    # Any other preFlight setting the client changed, checked against the settings catalog.
+    # Applied last, so an explicit engine setting wins over the one Fleet derives.
+    config.update(engine_config.engine_config(params, clamped_int(extruder_count, 1, 64, 1)))
 
     return "\n".join(f"{key} = {value}" for key, value in config.items()) + "\n"
 
@@ -494,11 +499,17 @@ async def health(_request: web.Request) -> web.Response:
         "status": "healthy" if binary_ready else "unavailable",
         "engine": "preflight",
         "version": os.environ.get("PREFLIGHT_VERSION", "source"),
-        "features": ["planar", "extruder_selection", "support_extruder", "feature_extruders", "extruder_filaments", "gcode_macros", "support_style"],
+        "features": ["planar", "extruder_selection", "support_extruder", "feature_extruders", "extruder_filaments", "gcode_macros", "support_style", "config_options"],
+        "settings_catalog": engine_config.catalog()["version"],
         "source": "https://github.com/oozebot/preFlight/tree/v1.4.1",
         "binary": str(PREFLIGHT_BIN),
     }
     return web.json_response(payload, status=200 if binary_ready else 503)
+
+
+async def settings_catalog(_request: web.Request) -> web.Response:
+    """Every preFlight setting this worker accepts in `config`, with the desktop app's layout."""
+    return web.json_response(engine_config.catalog(), headers={"Cache-Control": "private, max-age=300"})
 
 
 async def engines(_request: web.Request) -> web.Response:
@@ -668,6 +679,7 @@ async def cleanup_jobs(_app: web.Application) -> None:
 def add_prefixed_routes(app: web.Application, prefix: str) -> None:
     app.router.add_get(f"{prefix}/health", health)
     app.router.add_get(f"{prefix}/engines", engines)
+    app.router.add_get(f"{prefix}/settings-catalog", settings_catalog)
     app.router.add_post(f"{prefix}/slice", create_slice)
     app.router.add_get(f"{prefix}/job/{{job_id}}", get_job)
     app.router.add_post(f"{prefix}/job/{{job_id}}/cancel", cancel_job)
