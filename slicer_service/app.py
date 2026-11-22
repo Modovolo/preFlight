@@ -20,6 +20,7 @@ from aiohttp import WSMsgType, web
 
 import engine_config
 import extruders
+import idex_toolchange
 
 
 API_PREFIX = os.environ.get("PREFLIGHT_API_PREFIX", "/api/slicer").rstrip("/")
@@ -47,6 +48,8 @@ class SliceJob:
     details: str | None = None
     gcode_path: Path | None = None
     revision: int = 0
+    # Post-processing for the printer's firmware: "idex_coordinated" or None.
+    toolchange_mode: str | None = None
     slot: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
     task: asyncio.Task | None = None
     process: asyncio.subprocess.Process | None = None
@@ -297,6 +300,33 @@ def generate_preflight_config(params: dict[str, Any], profile: dict[str, Any]) -
     return "\n".join(f"{key} = {value}" for key, value in config.items()) + "\n"
 
 
+TOOLCHANGE_MODES = {None, "standard", "idex_coordinated"}
+
+
+def toolchange_mode(profile: dict[str, Any]) -> str | None:
+    """The printer's tool-change post-processing. Coordinated IDEX changes need the printer's
+    Fleet IDEX macros (protocol 1) and exactly two tools."""
+    mode = profile.get("toolchangeMode")
+    if mode not in TOOLCHANGE_MODES:
+        raise ValueError("Unsupported tool-change mode")
+    if mode == "idex_coordinated" and clamped_int(profile.get("extruderCount"), 1, 64, 1) != 2:
+        raise ValueError("Coordinated IDEX tool changes need a printer with exactly two extruders")
+    return mode if mode == "idex_coordinated" else None
+
+
+async def postprocess(job: SliceJob, gcode_path: Path) -> dict[str, Any]:
+    """Rewrite the finished G-code for the printer's tool changes; rejects it rather than guess."""
+    if job.toolchange_mode != "idex_coordinated":
+        return {}
+    await update_job(job, progress=90, stage="postprocessing", message="Coordinating IDEX tool changes...")
+    try:
+        report = await asyncio.to_thread(idex_toolchange.process_file, gcode_path)
+    except idex_toolchange.ToolchangeError as error:
+        raise RuntimeError(f"Coordinated IDEX tool changes can't be applied safely: {error}") from error
+    return {"idex_toolchange": {"protocol": idex_toolchange.PROTOCOL, "changes": report.changes,
+                                "startup_selections": report.initial, "repeated_selections": report.repeated}}
+
+
 def make_job_response(job: SliceJob) -> dict[str, Any]:
     response: dict[str, Any] = {
         "job_id": job.id,
@@ -447,9 +477,12 @@ async def run_preflight(job: SliceJob, mesh_paths: list[Path], config_path: Path
     if not actual_gcode_path:
         raise RuntimeError(combined_output or "preFlight did not produce a G-code file")
 
+    processed = await postprocess(job, actual_gcode_path)
+    if job.status == "cancelled":
+        return
     job.gcode_path = actual_gcode_path
     await update_job(job, progress=95, stage="generating", message="Finalizing G-code...")
-    job.result = {**parse_gcode_result(actual_gcode_path), "engine": "preflight", "engine_version": os.environ.get("PREFLIGHT_VERSION", "source"), "project_revision": job.revision, "warnings": []}
+    job.result = {**parse_gcode_result(actual_gcode_path), **processed, "engine": "preflight", "engine_version": os.environ.get("PREFLIGHT_VERSION", "source"), "project_revision": job.revision, "warnings": []}
     job.status = "complete"
     job.progress = 100
     job.stage = "complete"
@@ -499,7 +532,7 @@ async def health(_request: web.Request) -> web.Response:
         "status": "healthy" if binary_ready else "unavailable",
         "engine": "preflight",
         "version": os.environ.get("PREFLIGHT_VERSION", "source"),
-        "features": ["planar", "extruder_selection", "support_extruder", "feature_extruders", "extruder_filaments", "gcode_macros", "support_style", "config_options"],
+        "features": ["planar", "extruder_selection", "support_extruder", "feature_extruders", "extruder_filaments", "gcode_macros", "support_style", "config_options", "idex_toolchange"],
         "settings_catalog": engine_config.catalog()["version"],
         "source": "https://github.com/oozebot/preFlight/tree/v1.4.1",
         "binary": str(PREFLIGHT_BIN),
@@ -577,13 +610,14 @@ async def _create_slice(request: web.Request) -> web.Response:
         config_path = job_dir / "preflight.ini"
         output_path = job_dir / "output.gcode"
         try:
+            mode = toolchange_mode(profile)
             config_text = generate_preflight_config(params, profile)
         except ValueError as error:
             shutil.rmtree(job_dir, ignore_errors=True)
             return web.json_response({"error": str(error)}, status=422)
         config_path.write_text(config_text, encoding="utf-8")
 
-        job = SliceJob(id=job_id, dir=job_dir, revision=int(project.get("revision", 0)), slot=request.app["slot"])
+        job = SliceJob(id=job_id, dir=job_dir, revision=int(project.get("revision", 0)), slot=request.app["slot"], toolchange_mode=mode)
         jobs[job_id] = job
         job.task = asyncio.create_task(run_job_task(job, mesh_paths, config_path, output_path))
         return web.json_response({"job_id": job_id, "status": "queued", "message": "Slice job queued"})

@@ -90,3 +90,45 @@ async def test_feature_extruders_slice_the_meshes_directly_and_layer_ranges_are_
         config = (app.WORK_DIR / job["job_id"] / "preflight.ini").read_text()
         for line in ("perimeter_extruder = 1", "infill_extruder = 2", "support_material_extruder = 2", "support_material_interface_extruder = 2"):
             assert line in config
+
+
+@pytest.mark.asyncio
+async def test_coordinated_idex_profiles_post_process_or_fail_the_job(monkeypatch, tmp_path):
+    setup(monkeypatch, tmp_path)
+    binary = tmp_path / "engine"
+    # Fake engine output: G-code from the job's mesh file, so each job can produce its own case.
+    binary.write_text("#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\nargs=sys.argv[1:]\n"
+                      "Path(args[args.index('--output')+1]).write_text(Path(args[-1]).read_text())\n")
+    good = "G90\nM82\nT0\nG1 Z.3\nG1 X0 Y0\nG1 X5 Y0 E1\nT1\nG92 E0\nG1 X9 Y9 F9000\nG1 X10 Y9 E1\n"
+    unsafe = "G90\nM82\nT0\nG1 Z.3\nG1 X0 Y0\nG1 X5 Y0 E1\nT1\nG1 X9 Y9 E2\n"
+    def request(gcode, profile):
+        data = FormData()
+        data.add_field("meshes", gcode.encode(), filename="part.stl")
+        data.add_field("params", json.dumps({"layer_height": .2}))
+        data.add_field("printer_profile_config", json.dumps(profile))
+        return data
+    async def finish(client, job):
+        for _ in range(80):
+            result = await (await client.get("/api/slicer/job/" + job["job_id"], headers=headers)).json()
+            if result["status"] in {"complete", "error"}: return result
+            await asyncio.sleep(.025)
+    headers = {"X-Service-Token": "fixture-token"}
+    idex = {"extruderCount": 2, "toolchangeMode": "idex_coordinated"}
+    async with TestClient(TestServer(app.create_app())) as client:
+        assert "idex_toolchange" in (await (await client.get("/health")).json())["features"]
+        for profile, message in (({"extruderCount": 1, "toolchangeMode": "idex_coordinated"}, "exactly two"), ({"toolchangeMode": "magic"}, "Unsupported")):
+            response = await client.post("/api/slicer/slice", data=request(good, profile), headers=headers)
+            assert response.status == 422 and message in (await response.json())["error"]
+        result = await finish(client, await (await client.post("/api/slicer/slice", data=request(good, idex), headers=headers)).json())
+        assert result["status"] == "complete" and result["result"]["idex_toolchange"] == {"protocol": 1, "changes": 1, "startup_selections": 1, "repeated_selections": 0}
+        gcode = await (await client.get(result["gcode_url"], headers=headers)).text()
+        assert "IDEX_TOOLCHANGE TOOL=1 X=9 Y=9 Z=0.3 CLEAR_Z=0.3 ; was T1" in gcode and idex_toolchange_guard() in gcode
+        result = await finish(client, await (await client.post("/api/slicer/slice", data=request(good, {"extruderCount": 2}), headers=headers)).json())
+        assert "idex_toolchange" not in result["result"], "other printers keep plain tool changes"
+        result = await finish(client, await (await client.post("/api/slicer/slice", data=request(unsafe, idex), headers=headers)).json())
+        assert result["status"] == "error" and "can't be applied safely: line 8" in result["details"]
+
+
+def idex_toolchange_guard():
+    import idex_toolchange
+    return idex_toolchange.GUARD
