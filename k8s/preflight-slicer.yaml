@@ -40,8 +40,8 @@ spec:
           # Nodes have two vCPUs and ~3.9 GiB; leave room beside Fleet's other pods.
           resources:
             requests:
-              cpu: 500m
-              memory: 1Gi
+              cpu: 100m
+              memory: 512Mi
             limits:
               cpu: "2"
               memory: 3Gi
