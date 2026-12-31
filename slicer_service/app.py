@@ -18,6 +18,7 @@ from typing import Any
 
 from aiohttp import WSMsgType, web
 
+import bed_zones
 import engine_config
 import extruders
 import idex_toolchange
@@ -50,6 +51,8 @@ class SliceJob:
     revision: int = 0
     # Post-processing for the printer's firmware: "idex_coordinated" or None.
     toolchange_mode: str | None = None
+    # The printer profile, when its bed heats in zones.
+    bed_profile: dict[str, Any] | None = None
     slot: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
     task: asyncio.Task | None = None
     process: asyncio.subprocess.Process | None = None
@@ -315,7 +318,16 @@ def toolchange_mode(profile: dict[str, Any]) -> str | None:
 
 
 async def postprocess(job: SliceJob, gcode_path: Path) -> dict[str, Any]:
-    """Rewrite the finished G-code for the printer's tool changes; rejects it rather than guess."""
+    """Rewrite the finished G-code for the printer's tool changes (rejecting it rather than guess),
+    then heat only the bed zones it prints on."""
+    report = await coordinate_toolchanges(job, gcode_path)
+    if job.bed_profile:
+        await update_job(job, progress=95, stage="postprocessing", message="Choosing bed heater zones...")
+        report["bed_zones"] = await asyncio.to_thread(bed_zones.process_file, gcode_path, job.bed_profile)
+    return report
+
+
+async def coordinate_toolchanges(job: SliceJob, gcode_path: Path) -> dict[str, Any]:
     if job.toolchange_mode != "idex_coordinated":
         return {}
     await update_job(job, progress=90, stage="postprocessing", message="Coordinating IDEX tool changes...")
@@ -611,13 +623,15 @@ async def _create_slice(request: web.Request) -> web.Response:
         output_path = job_dir / "output.gcode"
         try:
             mode = toolchange_mode(profile)
+            zoned = bed_zones.zone_grid(profile)
             config_text = generate_preflight_config(params, profile)
         except ValueError as error:
             shutil.rmtree(job_dir, ignore_errors=True)
             return web.json_response({"error": str(error)}, status=422)
         config_path.write_text(config_text, encoding="utf-8")
 
-        job = SliceJob(id=job_id, dir=job_dir, revision=int(project.get("revision", 0)), slot=request.app["slot"], toolchange_mode=mode)
+        job = SliceJob(id=job_id, dir=job_dir, revision=int(project.get("revision", 0)), slot=request.app["slot"], toolchange_mode=mode,
+                       bed_profile=profile if zoned else None)
         jobs[job_id] = job
         job.task = asyncio.create_task(run_job_task(job, mesh_paths, config_path, output_path))
         return web.json_response({"job_id": job_id, "status": "queued", "message": "Slice job queued"})
