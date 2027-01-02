@@ -544,7 +544,7 @@ async def health(_request: web.Request) -> web.Response:
         "status": "healthy" if binary_ready else "unavailable",
         "engine": "preflight",
         "version": os.environ.get("PREFLIGHT_VERSION", "source"),
-        "features": ["planar", "extruder_selection", "support_extruder", "feature_extruders", "extruder_filaments", "gcode_macros", "support_style", "config_options", "idex_toolchange"],
+        "features": ["planar", "extruder_selection", "support_extruder", "feature_extruders", "extruder_filaments", "gcode_macros", "support_style", "config_options", "idex_toolchange", "bed_zones"],
         "settings_catalog": engine_config.catalog()["version"],
         "source": "https://github.com/oozebot/preFlight/tree/v1.4.1",
         "binary": str(PREFLIGHT_BIN),

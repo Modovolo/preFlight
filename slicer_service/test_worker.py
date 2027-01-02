@@ -129,6 +129,65 @@ async def test_coordinated_idex_profiles_post_process_or_fail_the_job(monkeypatc
         assert result["status"] == "error" and "can't be applied safely: line 8" in result["details"]
 
 
+@pytest.mark.asyncio
+async def test_zoned_profile_processes_downloaded_gcode(monkeypatch, tmp_path):
+    setup(monkeypatch, tmp_path)
+    binary = tmp_path / "engine"
+    binary.write_text("#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\nargs=sys.argv[1:]\n"
+                      "Path(args[args.index('--output')+1]).write_text('M190 S60\\nM83\\nG1 X100 Y100\\nG1 X150 Y100 E1\\nM140 S0\\n')\n")
+    data = FormData()
+    data.add_field("meshes", b"synthetic", filename="part.stl")
+    data.add_field("params", json.dumps({"layer_height": .2}))
+    data.add_field("printer_profile_config", json.dumps({"bedZones": {"x": 2, "y": 2}, "buildVolume": {"x": 800, "y": 800, "z": 800}, "gcodeFlavor": "klipper"}))
+    headers = {"X-Service-Token": "fixture-token"}
+    async with TestClient(TestServer(app.create_app())) as client:
+        assert "bed_zones" in (await (await client.get("/health")).json())["features"]
+        response = await client.post("/api/slicer/slice", data=data, headers=headers)
+        assert response.status == 200
+        job = await response.json()
+        for _ in range(80):
+            result = await (await client.get("/api/slicer/job/" + job["job_id"], headers=headers)).json()
+            if result["status"] in {"complete", "error"}:
+                break
+            await asyncio.sleep(.025)
+        assert result["status"] == "complete", result
+        assert result["result"]["bed_zones"] == {"total": 4, "heated": [1]}
+        gcode = await (await client.get(result["gcode_url"], headers=headers)).text()
+        assert "M190 S60 T1\n" in gcode
+        for zone in (2, 3, 4):
+            assert f"M140 S0 T{zone}\n" in gcode
+        assert "M140 S0\n" in gcode
+
+
+@pytest.mark.asyncio
+async def test_zoned_profile_reports_opaque_start_macro_fallback(monkeypatch, tmp_path):
+    setup(monkeypatch, tmp_path)
+    source = "M190 S60\nSTART_PRINT BED_TEMP=60\nM83\nG1 X100 Y100\nG1 X150 Y100 E1\nM140 S0\n"
+    binary = tmp_path / "engine"
+    binary.write_text("#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\nargs=sys.argv[1:]\n"
+                      f"Path(args[args.index('--output')+1]).write_text({source!r})\n")
+    data = FormData()
+    data.add_field("meshes", b"synthetic", filename="part.stl")
+    data.add_field("params", json.dumps({"layer_height": .2}))
+    data.add_field("printer_profile_config", json.dumps({"bedZones": {"x": 2, "y": 2}, "buildVolume": {"x": 800, "y": 800, "z": 800}, "gcodeFlavor": "klipper"}))
+    async with TestClient(TestServer(app.create_app())) as client:
+        headers = {"X-Service-Token": "fixture-token"}
+        response = await client.post("/api/slicer/slice", data=data, headers=headers)
+        assert response.status == 200
+        job = await response.json()
+        for _ in range(80):
+            result = await (await client.get("/api/slicer/job/" + job["job_id"], headers=headers)).json()
+            if result["status"] in {"complete", "error"}:
+                break
+            await asyncio.sleep(.025)
+        assert result["status"] == "complete", result
+        zones = result["result"]["bed_zones"]
+        assert zones["heated"] == [1, 2, 3, 4]
+        assert "START_PRINT" in zones["reason"]
+        gcode = await (await client.get(result["gcode_url"], headers=headers)).text()
+        assert gcode == source
+
+
 def idex_toolchange_guard():
     import idex_toolchange
     return idex_toolchange.GUARD

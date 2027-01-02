@@ -45,16 +45,23 @@ def zone_grid(profile: dict[str, Any]) -> tuple[int, int] | None:
     counts = tuple(zones.get(axis, 1) for axis in "xy")
     if any(isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_ZONES_PER_AXIS for n in counts):
         raise ValueError(f"Bed heater zones must be 1 to {MAX_ZONES_PER_AXIS} along each axis")
+    if counts not in ((1, 1), (2, 2)):
+        raise ValueError("Bed heater zones support only a 2 × 2 layout")
     flavor = profile.get("gcodeFlavor") or "klipper"
-    if counts == (1, 1) or flavor != "klipper" or profile.get("bedShape") == "circular":
+    if counts == (1, 1):
         return None
+    if flavor != "klipper" or profile.get("bedShape") == "circular":
+        raise ValueError("Bed heater zones require a rectangular Klipper printer")
     return counts
 
 
 def split(raw: str) -> tuple[str, str]:
     code = raw.split(";", 1)[0].strip()
-    head, _, rest = code.partition(" ")
-    return head.upper(), rest.upper()
+    match = re.match(r"^([GM]\d+)(?=\s|[A-Za-z]|$)(.*)$", code, re.I)
+    if match:
+        return match.group(1).upper(), match.group(2).upper()
+    parts = code.split(None, 1)
+    return (parts[0].upper(), parts[1].upper() if len(parts) > 1 else "") if parts else ("", "")
 
 
 class Footprint:
@@ -130,8 +137,8 @@ def footprint(lines: Iterable[str], area: Footprint) -> set[int]:
             extruding = "E" in words and words["E"] > (e if absolute_e else 0) + 1e-5
             if "E" in words:
                 e = words["E"] if absolute_e else e + words["E"]
-            # E alone is priming or an unretraction in place, which the next move covers.
-            if extruding and ("X" in words or "Y" in words or command in ("G2", "G3")):
+            # A stationary extrusion can deposit material away from the next path.
+            if extruding:
                 if None in (x, y, nx, ny):
                     raise UnknownFootprint("extrusion from an unknown position")
                 px, py = x, y
@@ -150,7 +157,7 @@ def footprint(lines: Iterable[str], area: Footprint) -> set[int]:
         elif command in ("G20", "SET_GCODE_OFFSET") and (command == "G20" or re.search(r"\b[XY](_ADJUST)?\s*=", rest)):
             raise UnknownFootprint(f"{command} changes the bed coordinates")
         elif command not in STATIONARY and command != "SET_GCODE_OFFSET":
-            x = y = None
+            raise UnknownFootprint(f"{command} may have an unknown extrusion footprint")
     return area.used
 
 
@@ -161,11 +168,17 @@ def number(value: float) -> str:
 def bed_command(raw: str) -> tuple[str, float] | None:
     """(command, temperature) of a line that heats every zone."""
     command, rest = split(raw)
+    if command == "BPM_SET":
+        raise ValueError("Cannot apply bed zones to G-code containing BPM_SET")
+    if command == "SET_HEATER_TEMPERATURE" and re.search(r"\bHEATER\s*=\s*(?:HEATER_BED|BED)(?:\b|_)", rest):
+        raise ValueError("Cannot apply bed zones to direct bed heater commands")
     if command not in ("M140", "M190"):
         return None
     words = {k: float(v) for k, v in WORD.findall(rest)}
-    if words.get("S", 0) <= 0 or words.get("T", 0) != 0:
+    if words.get("S", 0) <= 0:
         return None
+    if words.get("T", 0) != 0:
+        raise ValueError("Cannot apply bed zones to an explicitly targeted bed temperature command")
     return command, words["S"]
 
 
@@ -192,12 +205,17 @@ def process_file(path: str | os.PathLike, profile: dict[str, Any]) -> dict[str, 
                      float(profile.get("nozzleDiameter") or 0.4))
     options = {"encoding": "utf-8", "errors": "surrogateescape", "newline": ""}
     everything = {"total": total, "heated": list(range(1, total + 1))}
+    with path.open(**options) as handle:
+        for raw in handle:
+            bed_command(raw)
     try:
         with path.open(**options) as handle:
             used = sorted(footprint(handle, area))
     except UnknownFootprint as error:
         return {**everything, "reason": str(error)}
-    if not used or len(used) == total:
+    if not used:
+        return {**everything, "reason": "the G-code has no identifiable extrusion footprint"}
+    if len(used) == total:
         return everything
     changed = False
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".zones-", suffix=".gcode")
